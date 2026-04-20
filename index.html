@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>極限核心：重力超載 (視覺清晰版)</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Arial', sans-serif; color: #fff; }
+        canvas { display: block; }
+        #ui {
+            position: absolute; top: 10px; left: 10px; pointer-events: none;
+            text-shadow: 2px 2px 2px #000; z-index: 10;
+        }
+        #hp-bar-container { width: 200px; height: 15px; background: #222; border: 1px solid #44ffff; margin-bottom: 5px; }
+        #hp-bar-fill { width: 100%; height: 100%; background: #ff4444; transition: width 0.1s ease-out; box-shadow: 0 0 10px #ff4444; }
+        .stat { font-size: 16px; margin-bottom: 3px; color: #fff; }
+        #level-up {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: 48px; font-weight: bold; color: #44ffff; opacity: 0; transition: opacity 0.3s;
+        }
+        #game-over {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); display: none; flex-direction: column;
+            justify-content: center; align-items: center; z-index: 100;
+        }
+        #restart-btn { padding: 12px 30px; font-size: 20px; background: #44ffff; color: #000; border: none; cursor: pointer; font-weight: bold; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%; width: 24px; height: 24px;
+            border: 2px solid #44ffff; border-radius: 50%; transform: translate(-50%, -50%);
+            pointer-events: none; opacity: 0.7;
+        }
+    </style>
+</head>
+<body>
+
+<div id="crosshair"></div>
+<div id="ui">
+    <div id="hp-bar-container"><div id="hp-bar-fill"></div></div>
+    <div class="stat">CORE STABILITY: <span id="hp-text">100</span>%</div>
+    <div class="stat">SCORE: <span id="score">0</span></div>
+    <div class="stat">LEVEL: <span id="level">1</span></div>
+    <div class="stat">GRAVITY: <span id="gravity-status" style="color:#44ffff">FLOOR</span></div>
+</div>
+
+<div id="level-up">POWER UP</div>
+<div id="game-over">
+    <h1 style="color:#ff4444; font-size: 60px;">SYSTEM CRITICAL</h1>
+    <p class="stat">FINAL DATA RECOVERED: <span id="final-score">0</span></p>
+    <button id="restart-btn" onclick="location.reload()">REBOOT SYSTEM</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<script>
+let scene, camera, renderer, clock, playerLight;
+let player, playerHP = 100, score = 0, level = 1;
+let gravityDirection = 1; 
+let enemies = [], bullets = [], items = [], particles = [];
+let gameActive = true;
+let keys = {};
+
+const PLAYER_SPEED = 0.16;
+const TUNNEL_RADIUS = 5;
+const TUNNEL_LENGTH = 120;
+
+function init() {
+    scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x050510, 0.015); // 深藍色迷霧
+
+    camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    document.body.appendChild(renderer.domElement);
+
+    clock = new THREE.Clock();
+
+    // 增加基礎環境光
+    scene.add(new THREE.AmbientLight(0x111122));
+
+    // 玩家自帶光源，照亮周圍牆面 (這是看清楚的關鍵)
+    playerLight = new THREE.PointLight(0x44ffff, 2, 12);
+    scene.add(playerLight);
+
+    createTunnel();
+    createPlayer();
+
+    window.addEventListener('resize', onWindowResize);
+    document.addEventListener('keydown', (e) => {
+        if(e.code === 'Space') toggleGravity();
+        keys[e.code] = true;
+    });
+    document.addEventListener('keyup', (e) => keys[e.code] = false);
+    document.addEventListener('mousedown', shoot);
+
+    animate();
+}
+
+function createTunnel() {
+    const geometry = new THREE.CylinderGeometry(TUNNEL_RADIUS, TUNNEL_RADIUS, TUNNEL_LENGTH, 32, 1, true);
+    // 霓虹藍導軌：適中的 Emissive 亮度
+    const material = new THREE.MeshPhongMaterial({
+        color: 0x0a0a15,
+        emissive: 0x112244, // 深藍色發光線條
+        wireframe: true,
+        side: THREE.BackSide
+    });
+    const tunnel = new THREE.Mesh(geometry, material);
+    tunnel.rotation.x = Math.PI / 2;
+    scene.add(tunnel);
+}
+
+function createPlayer() {
+    const geometry = new THREE.IcosahedronGeometry(0.25, 0);
+    const material = new THREE.MeshPhongMaterial({ color: 0x00ffff, emissive: 0x00ffff, emissiveIntensity: 0.5 });
+    player = new THREE.Mesh(geometry, material);
+    player.position.y = -TUNNEL_RADIUS + 0.6;
+    scene.add(player);
+}
+
+function toggleGravity() {
+    if (!gameActive) return;
+    gravityDirection *= -1;
+    document.getElementById('gravity-status').innerText = gravityDirection === 1 ? 'FLOOR' : 'CEILING';
+    document.getElementById('gravity-status').style.color = gravityDirection === 1 ? '#44ffff' : '#ffaa44';
+}
+
+function shoot() {
+    if (!gameActive) return;
+    const bullet = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.04, 0.04, 0.5),
+        new THREE.MeshBasicMaterial({ color: 0x44ffff })
+    );
+    bullet.rotation.x = Math.PI/2;
+    bullet.position.copy(player.position);
+    bullet.userData = { vel: new THREE.Vector3(0, 0, -1.2) };
+    bullets.push(bullet);
+    scene.add(bullet);
+}
+
+function spawnItem() {
+    const rand = Math.random();
+    let geometry, material, type, color;
+
+    if (rand < 0.15) { // 超級回血：金色
+        geometry = new THREE.OctahedronGeometry(0.35);
+        color = 0xffd700;
+        type = 'super-heal';
+    } else if (rand < 0.5) { // 普通回血：螢光綠
+        geometry = new THREE.SphereGeometry(0.25, 12, 12);
+        color = 0x00ff88;
+        type = 'heal';
+    } else { // 傷害區域：紫色
+        geometry = new THREE.TorusGeometry(0.7, 0.1, 16, 32);
+        color = 0xff00ff;
+        type = 'damage';
+    }
+
+    const item = new THREE.Mesh(geometry, new THREE.MeshPhongMaterial({ 
+        color: color, 
+        emissive: color, 
+        emissiveIntensity: 0.8 // 提高道具亮度
+    }));
+    
+    const side = Math.random() > 0.5 ? 1 : -1;
+    item.position.set((Math.random()-0.5)*7, side*(TUNNEL_RADIUS-0.6), -TUNNEL_LENGTH/2);
+    item.userData = { type: type };
+    items.push(item);
+    scene.add(item);
+}
+
+function spawnEnemy() {
+    const enemy = new THREE.Mesh(
+        new THREE.BoxGeometry(0.5, 0.5, 0.5),
+        new THREE.MeshPhongMaterial({ color: 0xff4444, emissive: 0x550000 })
+    );
+    enemy.rotation.set(Math.random(), Math.random(), Math.random());
+    const side = Math.random() > 0.5 ? 1 : -1;
+    enemy.position.set((Math.random()-0.5)*7, side*(TUNNEL_RADIUS-0.6), -TUNNEL_LENGTH/2);
+    enemy.userData = { hp: 1 + Math.floor(level/3) };
+    enemies.push(enemy);
+    scene.add(enemy);
+}
+
+function updateHP(delta) {
+    playerHP = Math.max(0, Math.min(100, playerHP + delta));
+    document.getElementById('hp-text').innerText = playerHP;
+    document.getElementById('hp-bar-fill').style.width = playerHP + '%';
+    if (playerHP <= 0) {
+        gameActive = false;
+        document.getElementById('game-over').style.display='flex';
+        document.getElementById('final-score').innerText=score;
+    }
+}
+
+function animate() {
+    if (!gameActive) return;
+    requestAnimationFrame(animate);
+
+    const targetY = gravityDirection === 1 ? -TUNNEL_RADIUS + 0.6 : TUNNEL_RADIUS - 0.6;
+    player.position.y = THREE.MathUtils.lerp(player.position.y, targetY, 0.15);
+
+    if (keys['KeyW']) player.position.z -= PLAYER_SPEED;
+    if (keys['KeyS']) player.position.z += PLAYER_SPEED;
+    if (keys['KeyA']) player.position.x -= PLAYER_SPEED;
+    if (keys['KeyD']) player.position.x += PLAYER_SPEED;
+
+    player.position.x = Math.max(-4.2, Math.min(4.2, player.position.x));
+    player.position.z = Math.max(-20, Math.min(5, player.position.z));
+
+    // 光源與相機跟隨
+    playerLight.position.copy(player.position);
+    camera.position.z = THREE.MathUtils.lerp(camera.position.z, player.position.z + 6, 0.1);
+    camera.position.x = THREE.MathUtils.lerp(camera.position.x, player.position.x * 0.4, 0.05);
+    camera.rotation.z = THREE.MathUtils.lerp(camera.rotation.z, gravityDirection === 1 ? 0 : Math.PI, 0.05);
+
+    if (Math.random() < 0.03 + level*0.005) spawnEnemy();
+    if (Math.random() < 0.01) spawnItem();
+
+    bullets.forEach((b, i) => {
+        b.position.add(b.userData.vel);
+        if (b.position.z < -60) { scene.remove(b); bullets.splice(i, 1); }
+    });
+
+    enemies.forEach((e, i) => {
+        e.position.z += 0.15 + (level * 0.015);
+        e.rotation.x += 0.02;
+        if (e.position.distanceTo(player.position) < 0.7) {
+            updateHP(-20); scene.remove(e); enemies.splice(i, 1);
+        }
+        bullets.forEach((b, bi) => {
+            if (b.position.distanceTo(e.position) < 0.6) {
+                scene.remove(b); bullets.splice(bi, 1);
+                e.userData.hp--;
+                if(e.userData.hp <= 0) {
+                    scene.remove(e); enemies.splice(i, 1);
+                    score++; document.getElementById('score').innerText = score;
+                    if(score % 10 === 0) { 
+                        level++; document.getElementById('level').innerText = level;
+                        document.getElementById('level-up').style.opacity = 1;
+                        setTimeout(()=>document.getElementById('level-up').style.opacity=0, 1000);
+                    }
+                }
+            }
+        });
+    });
+
+    items.forEach((it, i) => {
+        it.position.z += 0.15;
+        it.rotation.y += 0.03;
+        if (it.position.distanceTo(player.position) < 0.8) {
+            if (it.userData.type === 'heal') updateHP(15);
+            else if (it.userData.type === 'super-heal') updateHP(40);
+            else updateHP(-12);
+            scene.remove(it); items.splice(i, 1);
+        }
+    });
+
+    renderer.render(scene, camera);
+}
+
+function onWindowResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+}
+
+init();
+</script>
+</body>
+</html>
